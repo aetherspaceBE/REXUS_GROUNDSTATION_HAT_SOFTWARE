@@ -18,20 +18,47 @@
 /* USER CODE END Header */
 /* Includes ------------------------------------------------------------------*/
 #include "main.h"
+#include "CC1200_REG.h"
 #include "cmsis_os.h"
 
 /* Private includes ----------------------------------------------------------*/
 /* USER CODE BEGIN Includes */
-
+#include "CC1200.h"
+#include "cmsis_os2.h"
+#include "stm32f722xx.h"
+#include "stm32f7xx_hal.h"
+#include "stm32f7xx_hal_spi.h"
+#include <stdint.h>
 /* USER CODE END Includes */
 
 /* Private typedef -----------------------------------------------------------*/
 /* USER CODE BEGIN PTD */
+typedef enum {
+  Camera_Data,
+  Sensor_Data
+} Buffer_Type;
+
+#define BUFFER_SIZE 1024
+
+typedef struct {
+  uint8_t buffer[BUFFER_SIZE]; // Data buffer
+} buffer_t;
 
 /* USER CODE END PTD */
 
 /* Private define ------------------------------------------------------------*/
 /* USER CODE BEGIN PD */
+#define DATA_BUFFER_COUNT 30
+
+// spiReceiveTask flags
+#define SPI_RXTX_CPLT_FLG     0x00000001U
+#define PKT_SYNC_RXTX_RE_FLG  0x00000002U
+#define PKT_SYNC_RXTX_FE_FLG  0x00000004U
+#define RX_FIFO_THR_RE_FLG    0x00000008U
+#define TX_FIFO_THR_FE_FLG    0x00000010U
+
+// spiTransmitTask flags
+#define SPI_TX_CPLT_FLG       0x00000001U
 
 /* USER CODE END PD */
 
@@ -94,6 +121,15 @@ const osMessageQueueAttr_t spiTransmitQueue_attributes = {
   .name = "spiTransmitQueue"
 };
 /* USER CODE BEGIN PV */
+volatile uint32_t count, count2, count3, count4, count5, count6, count7 = 0;
+volatile uint32_t getSPI1, putSPI1, getCRC, putCRC, getSPI2, putSPI2 = 0;
+
+static buffer_t *currentReceiveBuffer = NULL;
+static buffer_t *nextReceiveBuffer = NULL;
+static buffer_t *currentCRCBuffer = NULL;
+static buffer_t *currentTransmitBuffer = NULL;
+
+static buffer_t dataBuffers[DATA_BUFFER_COUNT];
 
 /* USER CODE END PV */
 
@@ -111,7 +147,7 @@ void CRCTask(void *argument);
 void SPITransmitTask(void *argument);
 
 /* USER CODE BEGIN PFP */
-
+uint32_t Calculate_CRC(uint8_t *data, uint16_t length);
 /* USER CODE END PFP */
 
 /* Private user code ---------------------------------------------------------*/
@@ -186,6 +222,10 @@ int main(void)
 
   /* USER CODE BEGIN RTOS_QUEUES */
   /* add queues, ... */
+  for (int i = 0; i < DATA_BUFFER_COUNT; i++) {
+    buffer_t *ptr = &dataBuffers[i];
+    osMessageQueuePut(spiReceiveQueueHandle, &ptr, 0, 0);
+  }
   /* USER CODE END RTOS_QUEUES */
 
   /* Create the thread(s) */
@@ -481,6 +521,80 @@ static void MX_GPIO_Init(void)
 
 /* USER CODE BEGIN 4 */
 
+/**
+  * @brief  SPI transmit receive complete callback.
+  * @param  hspi: SPI handle
+  * @retval None
+  */
+void HAL_SPI_TxRxCpltCallback(SPI_HandleTypeDef *hspi){
+  if (hspi->Instance == SPI2) {
+    // Send flag to spiReceiveTask indicating that the SPI2 transaction is complete (SPI_RXTX_CPLT_FLG)
+    osThreadFlagsSet(spiReceiveTaskHandle, SPI_RXTX_CPLT_FLG);
+  }
+}
+
+/**
+  * @brief  SPI transmit complete callback.
+  * @param  hspi: SPI handle
+  * @retval None
+  */
+void HAL_SPI_TxCpltCallback(SPI_HandleTypeDef *hspi){
+  if (hspi->Instance == SPI1) {
+    // Send flag to spiTransmitTask indicating that the SPI1 transmission is complete (SPI_TX_CPLT_FLG)
+    osThreadFlagsSet(spiTransmitTaskHandle, SPI_TX_CPLT_FLG);
+  }
+}
+
+/**
+  * @brief  GPIO EXTI callback.
+  * @param  GPIO_Pin: GPIO pin
+  * @retval None
+  */
+void HAL_GPIO_EXTI_Callback(uint16_t GPIO_Pin){
+  if (GPIO_Pin == RXFIFO_THR_Pin) {
+    // Send flag to spiReceiveTask indicating that the RX FIFO threshold has been reached (RX_FIFO_THR_RE_FLG)
+    osThreadFlagsSet(spiReceiveTaskHandle, RX_FIFO_THR_RE_FLG);
+  } else if (GPIO_Pin == PKT_SYNC_RXTX_Pin) {
+    if (HAL_GPIO_ReadPin(PKT_SYNC_RXTX_GPIO_Port, PKT_SYNC_RXTX_Pin) == GPIO_PIN_SET) {
+      // Send flag to spiReceiveTask indicating that the PKT_SYNC_RXTX pin has changed state to HIGH (PKT_SYNC_RXTX_RE_FLG)
+      osThreadFlagsSet(spiReceiveTaskHandle, PKT_SYNC_RXTX_RE_FLG);
+    } else {
+      // Send flag to spiReceiveTask indicating that the PKT_SYNC_RXTX pin has changed state to LOW (PKT_SYNC_RXTX_FE_FLG)
+      osThreadFlagsSet(spiReceiveTaskHandle, PKT_SYNC_RXTX_FE_FLG);
+    }
+  }
+}
+
+/**
+  * @brief  Calculate CRC.
+  * @param  data: Pointer to the data for which to calculate the CRC.
+  * @param  length: Length of the data.
+  * @retval None
+  */
+uint32_t Calculate_CRC(uint8_t *data, uint16_t length)
+{
+    uint32_t crc;
+    uint32_t word;
+    uint16_t i;
+
+    __HAL_CRC_DR_RESET(&hcrc);
+
+    for (i = 0; i < length; i += 4)
+    {
+        word = 0;
+
+        word |= data[i] << 24;
+
+        if (i + 1 < length) word |= data[i + 1] << 16;
+        if (i + 2 < length) word |= data[i + 2] << 8;
+        if (i + 3 < length) word |= data[i + 3];
+
+        crc = HAL_CRC_Accumulate(&hcrc, &word, 1);
+    }
+
+    return crc;
+}
+
 /* USER CODE END 4 */
 
 /* USER CODE BEGIN Header_StartDefaultTask */
@@ -496,7 +610,10 @@ void StartDefaultTask(void *argument)
   /* Infinite loop */
   for(;;)
   {
-    osDelay(1);
+    count = osMessageQueueGetCount(spiReceiveQueueHandle);
+    count2 = osMessageQueueGetCount(crcQueueHandle);
+    count3 = osMessageQueueGetCount(spiTransmitQueueHandle);
+    osDelay(1000);
   }
   /* USER CODE END 5 */
 }
@@ -511,10 +628,50 @@ void StartDefaultTask(void *argument)
 void SPIReceiveTask(void *argument)
 {
   /* USER CODE BEGIN SPIReceiveTask */
+  
+  CC1200_SetSPIHandle(&hspi2, SPI2_NSS_GPIO_Port, SPI2_NSS_Pin, SPI2_MISO_U_GPIO_Port, SPI2_MISO_U_Pin, SPI_RXTX_CPLT_FLG);
+
+  CC1200_SetRXInterruptFlags(PKT_SYNC_RXTX_RE_FLG, PKT_SYNC_RXTX_FE_FLG, RX_FIFO_THR_RE_FLG);
+  
+  CC1200_Init(CC1200_867_999878_MHz_4_GFSK_250_KSPS);
+
+  CC1200_SetRXOffMode(CC1200_RX_OFF_MODE_RX);
+
+  // Wait for two buffers to be available from the SPI transmit queue
+  osMessageQueueGet(spiReceiveQueueHandle, &currentReceiveBuffer, NULL, osWaitForever);
+  osMessageQueueGet(spiReceiveQueueHandle, &nextReceiveBuffer, NULL, osWaitForever);
+  getSPI2 = getSPI2 + 1;
+  count = osMessageQueueGetCount(spiReceiveQueueHandle);
+  uint16_t currentStartOffset = 0;
+
   /* Infinite loop */
-  for(;;)
-  {
-    osDelay(1);
+  for(;;){
+        
+    if(!CC1200_ReceivePacket(currentReceiveBuffer->buffer + currentStartOffset, (BUFFER_SIZE-1) - currentStartOffset, nextReceiveBuffer->buffer)){
+      
+      HAL_GPIO_WritePin(LED1_GPIO_Port, LED1_Pin, GPIO_PIN_SET);
+
+      currentReceiveBuffer->buffer[currentStartOffset] = 0;
+      osMessageQueuePut(crcQueueHandle, &currentReceiveBuffer, 0, 0);
+      putSPI1 = putSPI1 + 1;
+
+      currentReceiveBuffer = nextReceiveBuffer;
+
+      if(osMessageQueueGet(spiReceiveQueueHandle, &nextReceiveBuffer, NULL, 0) != osOK){
+        Error_Handler();
+      }
+      getSPI2 = getSPI2 + 1;
+      currentStartOffset = currentReceiveBuffer->buffer[0] + 2; // Payload Length (Packet Length + ID + DATA + CRC) + 2byte (CC1200 CRC RSSI)
+    }
+    else {
+      
+      HAL_GPIO_WritePin(LED1_GPIO_Port, LED1_Pin, GPIO_PIN_SET);
+
+      currentStartOffset += (currentReceiveBuffer->buffer[currentStartOffset] + 2); // Payload Length (Packet Length + ID + DATA + CRC) + 2byte (CC1200 CRC RSSI)
+    }
+    count4 += 1;
+    HAL_GPIO_WritePin(LED1_GPIO_Port, LED1_Pin, GPIO_PIN_RESET);
+
   }
   /* USER CODE END SPIReceiveTask */
 }
@@ -532,7 +689,51 @@ void CRCTask(void *argument)
   /* Infinite loop */
   for(;;)
   {
-    osDelay(1);
+    // Wait for a buffer to be available from the CRC queue
+    if (osMessageQueueGet(crcQueueHandle, &currentCRCBuffer, NULL, osWaitForever) == osOK) {
+      getCRC = getCRC + 1;
+      // Calculate CRC for the buffer
+      count2 = osMessageQueueGetCount(crcQueueHandle);
+      uint16_t currentStartOffset = 0;
+      uint8_t lastPacketFlg = 0;
+      for(;;){
+        // The length of the data to be processed is the first byte of the buffer, so we read that byte to determine how many bytes to process
+        uint8_t subPacketLength = currentCRCBuffer->buffer[currentStartOffset];
+
+        // The last packet flag is determined by checking if the byte at the position of the length byte plus the length of the data is 0 (indicating that there are no more packets after this one)
+        lastPacketFlg = currentCRCBuffer->buffer[currentStartOffset + currentCRCBuffer->buffer[currentStartOffset] + 2] == 0 ? 1 : 0;
+
+        if (subPacketLength%4 != 0){
+          goto skip_crc_calculation;
+        }
+
+        uint32_t calculated_crc = Calculate_CRC(currentCRCBuffer->buffer + currentStartOffset, subPacketLength - 4); // Exclude the last 4 bytes which are the received CRC
+
+        uint32_t received_crc = 
+            (currentCRCBuffer->buffer[currentStartOffset + subPacketLength - 4] << 24) |
+            (currentCRCBuffer->buffer[currentStartOffset + subPacketLength - 3] << 16) |
+            (currentCRCBuffer->buffer[currentStartOffset + subPacketLength - 2] << 8)  |
+            (currentCRCBuffer->buffer[currentStartOffset + subPacketLength - 1]);
+
+        count6 = count6 + 1;
+
+        if ((calculated_crc == received_crc) && lastPacketFlg == 1) {
+          // CRC is correct, put the buffer into the SPI transmit queue
+          osMessageQueuePut(spiTransmitQueueHandle, &currentCRCBuffer, 0, 0);
+          putCRC = putCRC + 1;
+          break;
+        } else if (calculated_crc != received_crc) {
+skip_crc_calculation:
+          // CRC is incorrect, put the buffer back into the SPI receive queue to be reprocessed
+          osMessageQueuePut(spiReceiveQueueHandle, &currentCRCBuffer, 0, 0);
+          count5 = count5 + 1;
+          break;
+        }
+
+        currentStartOffset += subPacketLength + 2; // Skip the 2 byte CRC and RSSI from the CC1200
+      }
+      currentCRCBuffer = NULL;
+    }
   }
   /* USER CODE END CRCTask */
 }
@@ -550,7 +751,31 @@ void SPITransmitTask(void *argument)
   /* Infinite loop */
   for(;;)
   {
-    osDelay(1);
+    // Wait for a buffer to be available from the SPI transmit queue
+    if (osMessageQueueGet(spiTransmitQueueHandle, &currentTransmitBuffer, NULL, osWaitForever) == osOK) {
+      getSPI1 = getSPI1 + 1;
+      count3 = osMessageQueueGetCount(spiTransmitQueueHandle);
+
+      // Transmit the buffer over SPI1 using DMA
+      HAL_SPI_Transmit_DMA(&hspi1, currentTransmitBuffer->buffer, 1024);
+
+      // Set the SPI1_INT_Pin to indicate to the receiving device that a new buffer is being transmitted
+      HAL_GPIO_WritePin(SPI1_INT_GPIO_Port, SPI1_INT_Pin, GPIO_PIN_SET);
+      HAL_GPIO_WritePin(LED2_GPIO_Port, LED2_Pin, GPIO_PIN_SET);
+
+      // Wait for the transmission to complete by waiting for the flag set in the HAL_SPI_TxCpltCallback callback function
+      osThreadFlagsWait(SPI_TX_CPLT_FLG, osFlagsWaitAny, osWaitForever);
+
+      // Reset the SPI1_INT_Pin to indicate that the transmission is complete
+      HAL_GPIO_WritePin(SPI1_INT_GPIO_Port, SPI1_INT_Pin, GPIO_PIN_RESET);
+      HAL_GPIO_WritePin(LED2_GPIO_Port, LED2_Pin, GPIO_PIN_RESET);
+
+      // We can now put it back into the the SPI receive queue to be reused for receiving new data from the CC1200
+      osMessageQueuePut(spiReceiveQueueHandle, &currentTransmitBuffer, 0, 0);
+      putSPI1 = putSPI1 + 1;
+    
+      currentTransmitBuffer = NULL;
+    }
   }
   /* USER CODE END SPITransmitTask */
 }
