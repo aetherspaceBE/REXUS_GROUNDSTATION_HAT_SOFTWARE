@@ -657,7 +657,7 @@ void SPIReceiveTask(void *argument)
 
       currentReceiveBuffer = nextReceiveBuffer;
 
-      if(osMessageQueueGet(spiReceiveQueueHandle, &nextReceiveBuffer, NULL, 0) != osOK){
+      if(osMessageQueueGet(spiReceiveQueueHandle, &nextReceiveBuffer, NULL, osWaitForever) != osOK){
         Error_Handler();
       }
       getSPI2 = getSPI2 + 1;
