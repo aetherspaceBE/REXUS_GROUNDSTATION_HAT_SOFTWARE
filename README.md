@@ -120,7 +120,7 @@ AETHER_Groundstation/
 
 ## CC1200 library submodule
 
-The radio driver lives in its own repository, [woutlyen/AETHER_CC1200_Library](https://github.com/woutlyen/AETHER_CC1200_Library), and is pulled in here as a submodule at [AETHER_CC1200_Library/](AETHER_CC1200_Library/). It is added to the build in [CMakeLists.txt](CMakeLists.txt) via `add_subdirectory()` and linked as the `AETHER_CC1200` target. See its own README for the full API.
+The radio driver lives in its own repository, [aetherspaceBE/AETHER_CC1200_Library](https://github.com/aetherspaceBE/CC1200_LIBRARY), and is pulled in here as a submodule at [AETHER_CC1200_Library/](AETHER_CC1200_Library/). It is added to the build in [CMakeLists.txt](CMakeLists.txt) via `add_subdirectory()` and linked as the `AETHER_CC1200` target. See its own README for the full API.
 
 If you clone this repository without `--recursive`, fetch it with:
 
