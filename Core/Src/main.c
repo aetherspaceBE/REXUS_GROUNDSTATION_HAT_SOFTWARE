@@ -124,6 +124,9 @@ const osMessageQueueAttr_t spiTransmitQueue_attributes = {
 volatile uint32_t count, count2, count3, count4, count5, count6, count7 = 0;
 volatile uint32_t getSPI1, putSPI1, getCRC, putCRC, getSPI2, putSPI2 = 0;
 
+/* live diversity telemetry DEBUGGING*/
+volatile CC1200_DiversityStatus divStatus;
+
 static buffer_t *currentReceiveBuffer = NULL;
 static buffer_t *nextReceiveBuffer = NULL;
 static buffer_t *currentCRCBuffer = NULL;
@@ -613,6 +616,7 @@ void StartDefaultTask(void *argument)
     count = osMessageQueueGetCount(spiReceiveQueueHandle);
     count2 = osMessageQueueGetCount(crcQueueHandle);
     count3 = osMessageQueueGetCount(spiTransmitQueueHandle);
+    divStatus = CC1200_GetDiversityStatus();
     osDelay(1000);
   }
   /* USER CODE END 5 */
@@ -634,6 +638,9 @@ void SPIReceiveTask(void *argument)
   CC1200_SetRXInterruptFlags(PKT_SYNC_RXTX_RE_FLG, PKT_SYNC_RXTX_FE_FLG, RX_FIFO_THR_RE_FLG);
   
   CC1200_Init(CC1200_867_999878_MHz_4_GFSK_250_KSPS);
+
+  /* Select default Horizontal antenna (PE4251 RF2: CC1200 GPIO3 = LOW) */
+  CC1200_SetAntenna(CC1200_ANT_HORIZONTAL);
 
   CC1200_SetRXOffMode(CC1200_RX_OFF_MODE_RX);
 
